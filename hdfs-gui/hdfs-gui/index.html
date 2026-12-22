@@ -1,0 +1,263 @@
+cat > ~/hdfs-gui/static/index.html << 'EOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HDFS Control Panel</title>
+<style>
+:root{--bg:#eef0f7;--card:#fff;--ink:#1d2433;--mut:#6b7385;--line:#dfe3ee;
+      --blue:#1f6feb;--green:#1a9d57;--red:#d6336c;--pink:#e03a5f;--dark:#0f1623}
+*{box-sizing:border-box}
+body{margin:0;font-family:Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:16px;padding:12px 20px;background:var(--dark);color:#fff}
+header h1{font-size:18px;margin:0}
+#daemons{display:flex;gap:8px;flex-wrap:wrap;flex:1}
+.badge{font-size:12px;padding:3px 9px;border-radius:12px;background:#3a2230;color:#ff9db4}
+.badge.on{background:#12382a;color:#6be3a6}
+.ghost{background:transparent;border:1px solid #445;color:#fff;padding:6px 12px;border-radius:6px;cursor:pointer}
+main{display:grid;grid-template-columns:230px 1fr 380px;gap:14px;padding:14px;height:calc(100vh - 56px)}
+aside,.center,.right{overflow:auto}
+.center{display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px}
+.card h2{margin:0 0 10px;font-size:15px}
+.btn{border:0;color:#fff;padding:9px 14px;border-radius:6px;cursor:pointer;font-weight:600}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.blue{background:var(--blue)}.btn.green{background:var(--green)}.btn.red{background:var(--red)}.btn.pink{background:var(--pink)}
+.btn.small{padding:7px 12px}
+.quick{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}
+.group{margin-bottom:10px}
+.group h3{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);margin:8px 4px}
+.item{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);
+      padding:8px 10px;margin-bottom:4px;border-radius:6px;cursor:pointer;font-size:13px}
+.item:hover{border-color:var(--blue)}
+.item.active{background:var(--blue);color:#fff;border-color:var(--blue)}
+.item.danger.active{background:var(--red);border-color:var(--red)}
+.field{margin-bottom:10px}
+.field label{display:block;font-size:12px;color:var(--mut);margin-bottom:4px}
+input[type=text],input:not([type]){width:100%;padding:9px;border:1px solid var(--line);border-radius:6px;font-size:14px}
+.row{display:flex;gap:8px;margin-top:6px}
+.row input{flex:1}
+#output{background:var(--dark);color:#d7e0f5;padding:12px;border-radius:8px;min-height:220px;max-height:46vh;
+        overflow:auto;margin:0;font:12.5px/1.5 Consolas,Menlo,monospace;white-space:pre-wrap}
+.ok{color:#6be3a6}.err{color:#ff8da1}.info{color:#7cb7ff}
+#files{list-style:none;padding:0;margin:10px 0;max-height:52vh;overflow:auto}
+#files li{display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line);font-size:13px;cursor:pointer}
+#files li:hover{background:#f2f5fd}
+#files .sz{margin-left:auto;color:var(--mut);font-size:11px}
+#files a{text-decoration:none;color:var(--blue)}
+.upload{display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--line);padding-top:10px}
+@media(max-width:1000px){main{grid-template-columns:1fr;height:auto}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>HDFS Control Panel</h1>
+  <div id="daemons"></div>
+  <button class="ghost" id="refreshStatus">Refresh Status</button>
+</header>
+
+<main>
+  <aside>
+    <div class="quick">
+      <button class="btn green" data-quick="start-dfs">Start HDFS</button>
+      <button class="btn red" data-quick="stop-dfs">Stop HDFS</button>
+    </div>
+    <div id="menu"></div>
+  </aside>
+
+  <section class="center">
+    <div class="card">
+      <h2 id="cmdTitle">Select a command</h2>
+      <div id="params"></div>
+      <div class="row">
+        <button class="btn blue" id="execBtn" disabled>Execute Command</button>
+        <button class="btn pink" id="clearBtn">Clear Output</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Command Output</h2>
+      <pre id="output"></pre>
+    </div>
+  </section>
+
+  <section class="right">
+    <div class="card">
+      <h2>Files &amp; Directories</h2>
+      <div class="row">
+        <input id="browsePath" value="/">
+        <button class="btn blue small" id="goBtn">Go</button>
+      </div>
+      <ul id="files"></ul>
+      <div class="upload">
+        <input type="file" id="upFile">
+        <button class="btn blue small" id="upBtn">Upload to current dir</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+var $ = function (s) { return document.querySelector(s); };
+var COMMANDS = {}, current = null, curDir = "/";
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  return r.json();
+}
+
+function log(text, cls) {
+  const t = new Date().toLocaleTimeString("en-GB");
+  const span = document.createElement("span");
+  span.className = cls || "";
+  span.textContent = "[" + t + "] " + text + "\n";
+  $("#output").appendChild(span);
+  $("#output").scrollTop = $("#output").scrollHeight;
+}
+
+function buildMenu() {
+  const groups = {};
+  Object.keys(COMMANDS).forEach(function (k) {
+    const v = COMMANDS[k];
+    if (!groups[v.group]) groups[v.group] = [];
+    groups[v.group].push([k, v]);
+  });
+  const menu = $("#menu");
+  menu.innerHTML = "";
+  Object.keys(groups).forEach(function (g) {
+    const d = document.createElement("div");
+    d.className = "group";
+    d.innerHTML = "<h3>" + g + "</h3>";
+    groups[g].forEach(function (pair) {
+      const b = document.createElement("button");
+      b.className = "item" + (pair[1].danger ? " danger" : "");
+      b.textContent = pair[1].label;
+      b.dataset.cmd = pair[0];
+      b.onclick = function () { selectCmd(pair[0]); };
+      d.appendChild(b);
+    });
+    menu.appendChild(d);
+  });
+}
+
+function selectCmd(k) {
+  current = k;
+  const c = COMMANDS[k];
+  document.querySelectorAll(".item").forEach(function (b) {
+    b.classList.toggle("active", b.dataset.cmd === k);
+  });
+  $("#cmdTitle").textContent = c.label;
+  const box = $("#params");
+  box.innerHTML = "";
+  c.params.forEach(function (p) {
+    const f = document.createElement("div");
+    f.className = "field";
+    const val = p.name === "path" ? curDir : (p.default || "");
+    f.innerHTML = "<label>" + p.label + "</label>" +
+      '<input type="text" data-name="' + p.name + '" placeholder="' + (p.placeholder || "") +
+      '" value="' + val + '">';
+    box.appendChild(f);
+  });
+  $("#execBtn").disabled = false;
+}
+
+async function execute(cmdName, params) {
+  const c = COMMANDS[cmdName];
+  if (c.danger && !confirm('Run "' + c.label + '" on ' + JSON.stringify(params) + "?")) return;
+  log("Executing: " + c.label + " " + (Object.keys(params).length ? JSON.stringify(params) : ""), "info");
+  const res = await api("/api/run", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({command: cmdName, params: params})
+  });
+  if (res.output) log(res.output.replace(/\s+$/, ""), res.ok ? "" : "err");
+  log(res.ok ? "Success" : "Failed", res.ok ? "ok" : "err");
+  refreshStatus();
+  browse(curDir);
+}
+
+$("#execBtn").onclick = function () {
+  const params = {};
+  document.querySelectorAll("#params input").forEach(function (i) { params[i.dataset.name] = i.value; });
+  execute(current, params);
+};
+$("#clearBtn").onclick = function () { $("#output").innerHTML = ""; };
+document.querySelectorAll("[data-quick]").forEach(function (b) {
+  b.onclick = function () { execute(b.dataset.quick, {}); };
+});
+
+async function refreshStatus() {
+  const res = await api("/api/status");
+  $("#daemons").innerHTML = Object.keys(res.daemons).map(function (n) {
+    const on = res.daemons[n];
+    return '<span class="badge ' + (on ? "on" : "") + '">' + (on ? "● " : "○ ") + n + "</span>";
+  }).join("");
+}
+$("#refreshStatus").onclick = refreshStatus;
+
+async function browse(path) {
+  const res = await api("/api/ls?path=" + encodeURIComponent(path));
+  const ul = $("#files");
+  ul.innerHTML = "";
+  if (!res.ok) {
+    ul.innerHTML = '<li class="err">Cannot list ' + path + "<br>" + (res.error || "").slice(0, 200) + "</li>";
+    return;
+  }
+  curDir = path;
+  $("#browsePath").value = path;
+  if (path !== "/") {
+    const up = document.createElement("li");
+    up.textContent = "[..] up";
+    up.onclick = function () { browse(path.replace(/\/[^\/]+\/?$/, "") || "/"); };
+    ul.appendChild(up);
+  }
+  res.items.forEach(function (it) {
+    const li = document.createElement("li");
+    const base = it.name.split("/").pop();
+    li.innerHTML = "<span>" + (it.is_dir ? "[DIR] " : "") + base + "</span>" +
+      '<span class="sz">' + (it.is_dir ? "" : it.size + " B") + "</span>";
+    li.onclick = function () {
+      if (it.is_dir) { browse(it.name); }
+      else {
+        const inp = document.querySelector('#params input[data-name="path"]') ||
+                    document.querySelector('#params input[data-name="src"]');
+        if (inp) inp.value = it.name;
+      }
+    };
+    if (!it.is_dir) {
+      const a = document.createElement("a");
+      a.href = "/api/download?path=" + encodeURIComponent(it.name);
+      a.textContent = "Download";
+      a.onclick = function (e) { e.stopPropagation(); };
+      li.appendChild(a);
+    }
+    ul.appendChild(li);
+  });
+}
+$("#goBtn").onclick = function () { browse($("#browsePath").value || "/"); };
+$("#browsePath").onkeydown = function (e) { if (e.key === "Enter") $("#goBtn").click(); };
+
+$("#upBtn").onclick = async function () {
+  const f = $("#upFile").files[0];
+  if (!f) { alert("Choose a file first"); return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  fd.append("dest", curDir);
+  log("Uploading " + f.name + " -> " + curDir, "info");
+  const res = await api("/api/upload", {method: "POST", body: fd});
+  log(res.output.replace(/\s+$/, ""), res.ok ? "ok" : "err");
+  browse(curDir);
+};
+
+(async function init() {
+  COMMANDS = await api("/api/commands");
+  buildMenu();
+  log("Application started", "info");
+  refreshStatus();
+  browse("/");
+})();
+</script>
+</body>
+</html>
+EOF
